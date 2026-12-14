@@ -11,7 +11,10 @@ Route::prefix('api/rasda/v1')->group(function () {
         Route::post('server/purchase', [CollectController::class, 'purchase']);
     });
     Route::middleware(config('rasda.admin_middleware'))->group(function () {
+        Route::get('me', [AdminController::class, 'me']);
         Route::get('sites', [AdminController::class, 'sites']);
+        Route::post('sites', [AdminController::class, 'createSite']);
+        Route::get('sites/{site}/credentials', [AdminController::class, 'credentials'])->whereNumber('site');
         Route::get('sites/{site}/report', [AdminController::class, 'report'])->whereNumber('site');
     });
 });

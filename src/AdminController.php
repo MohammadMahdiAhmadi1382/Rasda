@@ -24,6 +24,43 @@ class AdminController
         return $this->allowedSites($r)->get(['id', 'name', 'public_id']);
     }
 
+    private function onlySuper(Request $r): void
+    {
+        abort_unless($r->user()?->role === 'super_admin', 403);
+    }
+
+    public function me(Request $r)
+    {
+        return ['can_manage' => $r->user()?->role === 'super_admin'];
+    }
+
+    public function credentials(Request $r, int $site)
+    {
+        $this->onlySuper($r);
+        $row = DB::table('rasda_sites')->where('id', $site)->first();
+        abort_unless($row, 404);
+        return response()->json(['secret' => $row->secret,
+            'domains' => DB::table('rasda_domains')->where('site_id', $site)->pluck('domain')])
+            ->header('Cache-Control', 'no-store');
+    }
+
+    public function createSite(Request $r)
+    {
+        $this->onlySuper($r);
+        $d = $r->validate(['name' => 'required|string|max:120', 'domains' => 'required|array|min:1',
+            'domains.*' => ['required', 'regex:/^[a-z0-9.-]{3,190}$/']]);
+        $id = DB::transaction(function () use ($d) {
+            $id = DB::table('rasda_sites')->insertGetId(['tenant_id' => 'velox', 'name' => $d['name'],
+                'public_id' => 'rs_'.\Illuminate\Support\Str::random(24), 'secret' => \Illuminate\Support\Str::random(48),
+                'created_at' => now(), 'updated_at' => now()]);
+            foreach (array_unique($d['domains']) as $domain) {
+                DB::table('rasda_domains')->insert(['tenant_id' => 'velox', 'site_id' => $id, 'domain' => $domain]);
+            }
+            return $id;
+        });
+        return response()->json(['id' => $id], 201);
+    }
+
     public function report(Request $r, int $site)
     {
         $row = $this->allowedSites($r)->where('id', $site)->first();
@@ -76,7 +113,18 @@ class AdminController
                 $insights[] = 'نرخ تبدیل بیش از ۲۰٪ افت کرده؛ صفحات محصول و پرداخت را بررسی کنید.';
         }
 
-        return ['totals' => $now, 'previous' => $prev, 'sources' => $sources, 'pages' => $pages,
+        $series = [];
+        for ($c = $a->copy()->setTimezone($tz); $c->lte($b); $c->addDay()) {
+            $series[$c->format('Y-m-d')] = ['date' => $c->format('Y-m-d'), 'sessions' => 0, 'page_views' => 0];
+        }
+        $add = function ($time, $key) use (&$series, $tz) {
+            $day = Carbon::parse($time, 'UTC')->setTimezone($tz)->format('Y-m-d');
+            if (isset($series[$day])) $series[$day][$key]++;
+        };
+        foreach ($sessions($a, $b)->select('s.started_at')->cursor() as $x) $add($x->started_at, 'sessions');
+        foreach ($events($a, $b)->where('e.name', 'page_view')->select('e.occurred_at')->cursor() as $x) $add($x->occurred_at, 'page_views');
+
+        return ['series' => array_values($series), 'totals' => $now, 'previous' => $prev, 'sources' => $sources, 'pages' => $pages,
             'landing' => $landing, 'campaigns' => $campaigns, 'insights' => $insights];
     }
 }
