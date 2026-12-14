@@ -4,43 +4,31 @@ namespace Velox\Rasda;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 class AdminController
 {
-    private function tenant(Request $r): string
+    /** super_admin همه‌ی سایت‌ها را می‌بیند؛ بقیه فقط سایت‌هایی که به آن‌ها اعطا شده */
+    private function allowedSites(Request $r)
     {
-        $id = data_get($r->user(), config('rasda.tenant_attribute'));
-        abort_if($id === null, 403);
-        return (string) $id;
+        $user = $r->user();
+        abort_unless($user && in_array($user->role, config('rasda.panel_roles'), true), 403);
+        $q = DB::table('rasda_sites');
+        if ($user->role !== 'super_admin') {
+            $q->whereIn('id', DB::table('rasda_site_users')->where('user_id', $user->id)->select('site_id'));
+        }
+        return $q;
     }
 
     public function sites(Request $r)
     {
-        return DB::table('rasda_sites')->where('tenant_id', $this->tenant($r))->get(['id', 'name', 'public_id']);
-    }
-
-    public function createSite(Request $r)
-    {
-        $tenant = $this->tenant($r);
-        $d = $r->validate(['name' => 'required|string|max:120', 'domains' => 'required|array|min:1',
-            'domains.*' => ['required', 'regex:/^[a-z0-9.-]{3,190}$/']]);
-        return DB::transaction(function () use ($tenant, $d) {
-            $public = 'rs_'.Str::random(24);
-            $secret = Str::random(48);
-            $id = DB::table('rasda_sites')->insertGetId(['tenant_id' => $tenant, 'name' => $d['name'],
-                'public_id' => $public, 'secret' => $secret, 'created_at' => now(), 'updated_at' => now()]);
-            foreach (array_unique($d['domains']) as $domain) {
-                DB::table('rasda_domains')->insert(['tenant_id' => $tenant, 'site_id' => $id, 'domain' => $domain]);
-            }
-            return response()->json(compact('id', 'secret') + ['public_id' => $public], 201);
-        });
+        return $this->allowedSites($r)->get(['id', 'name', 'public_id']);
     }
 
     public function report(Request $r, int $site)
     {
-        $tenant = $this->tenant($r);
-        abort_unless(DB::table('rasda_sites')->where(['id' => $site, 'tenant_id' => $tenant])->exists(), 404);
+        $row = $this->allowedSites($r)->where('id', $site)->first();
+        abort_unless($row, 404);
+        $tenant = $row->tenant_id;
         $d = $r->validate(['from' => 'required|date_format:Y-m-d', 'to' => 'required|date_format:Y-m-d|after_or_equal:from']);
         $tz = config('rasda.timezone');
         $a = Carbon::parse($d['from'], $tz)->startOfDay()->utc();

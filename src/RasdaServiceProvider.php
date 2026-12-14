@@ -13,6 +13,9 @@ class RasdaServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+        if ($this->app->runningInConsole()) {
+            $this->commands([Console\CreateSite::class, Console\Grant::class]);
+        }
         if (config('rasda.enabled')) {
             $this->loadRoutesFrom(__DIR__.'/../routes/api.php');
         }
